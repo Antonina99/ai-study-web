@@ -149,8 +149,11 @@ def render_sidebar():
                 for row in report["results"]:
                     st.text(row)
             st.caption("用离线入库章节的导读检查出题规则，不调用生成模型。")
-            if st.button("运行出题自检", key="check_quiz_validation"):
-                report = data.check_quiz_validation()
+            check_quiz = getattr(data, "check_quiz_validation", None)
+            if not callable(check_quiz):
+                st.warning("出题模块尚未加载新版，请等待部署完成后刷新页面。")
+            elif st.button("运行出题自检", key="check_quiz_validation"):
+                report = check_quiz()
                 if report["ok"]:
                     st.success("出题自检通过")
                 else:

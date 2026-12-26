@@ -1,3 +1,6 @@
 streamlit>=1.60
 streamlit-shadcn-ui>=1.0,<2
+# core.portable imports NumPy directly for the course index and reranker.
+# Keep the same range already required by Streamlit.
+numpy>=1.23,<3
 openai>=1.30
