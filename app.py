@@ -148,7 +148,7 @@ def render_sidebar():
                     st.caption(report["method"])
                 for row in report["results"]:
                     st.text(row)
-            st.caption("用离线入库章节的导读检查出题规则，不调用生成模型。")
+            st.caption("用课程导读和对照题检查章节范围、答案唯一性与出处，不调用生成模型。")
             check_quiz = getattr(data, "check_quiz_validation", None)
             if not callable(check_quiz):
                 st.warning("出题模块尚未加载新版，请等待部署完成后刷新页面。")

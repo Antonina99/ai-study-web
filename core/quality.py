@@ -112,8 +112,37 @@ def _alias_conflict(sentence: str, term: str, choices: list[str]) -> bool:
     return False
 
 
+def _open_choice(stem: str, term: str, choices: list[str]) -> bool:
+    """识别缺少排他条件的选择、可能性和否定，保留有明确限定的案例。"""
+    clause = next((part for part in re.split(r"[。；]", stem) if "____" in part), "")
+    if re.search(r"(?:不代表|不意味着|不保证|并不能说明)\s*____|____\s*(?:并)?不是对", clause):
+        return True
+    if re.search(r"____\s*(?:是|属于)(?:一种|一个)?可选|(?:可能|也许)(?:会)?需要\s*____[，,]?$", clause):
+        return True
+    if re.search(r"(?:可使用|可以使用|可用)不同\s*____\s*(?:分别|来|去|处理)", clause):
+        return True
+    if "或" in term and re.search(r"(?:优先|建议|可以)[^，]{0,10}____", clause):
+        return True
+    if re.search(r"(?:以|根据|依据)\s*____\s*(?:决定|判断|评估)[^，]*是否", clause):
+        return True
+    # 同一批和随机抽取描述不同维度，不能以一个修饰语排除另一个。
+    if term.startswith(("同一", "相同", "统一", "固定")) and len(term) >= 4:
+        for choice in choices:
+            if choice == term or choice.startswith(("不同", "另一", "独立")):
+                continue
+            if choice.endswith(term[2:]):
+                return True
+            if (term.endswith(("数据集", "测试集", "样本集", "验证集", "样本"))
+                    and re.search(r"随机|抽样|采样|分层", choice)
+                    and choice.endswith(("集", "样本", "数据"))):
+                return True
+    return False
+
+
 def _ambiguous_stem(stem: str, term: str, choices: list[str]) -> bool:
     """即使只有一个选项逐字匹配，开放列举、归类和否定推断仍可能有多解。"""
+    if _open_choice(stem, term, choices):
+        return True
     # 会话里的“最新输入”和“用户输入的最后一句”可能指向同一个事件。
     for event in ("输入", "消息", "请求", "发言"):
         if event in term and re.search(r"最新|最后|末次", term) and any(
@@ -124,11 +153,30 @@ def _ambiguous_stem(stem: str, term: str, choices: list[str]) -> bool:
         return True
     if re.search(r"(?:还包括|还包含|还具有|也包含|例如|比如|包括但不限于)\s*____[。！.]?$", stem):
         return True
+    # 单独否定一个类别时，许多无关物也能代入。后文有明确正向定义的对照句不在此列。
+    if re.search(r"(?:不是|并非|不属于|不等于)\s*____[。！.]?$", stem):
+        return True
+    if re.search(r"(?:可采用|可以采用|可选用|可以采取)\s*____[。！.]?$", stem):
+        return True
+    # 只有宽泛用途的可选工具通常有多种实现。给出了具体参数或协议时保留。
+    if re.search(r"(?:可用|可以用|可以使用|可采用|可通过)\s*____\s*(?:进行|实现|做)?"
+                 r"(?:限流|同步|并发控制|检索|缓存|调度|存储|排序)[，；。]", stem):
+        return True
     if re.search(r"(?:把|将)\s*____\s*(?:当作|归入|归为|视作|视为|看作)", stem):
         return True
-    if any("____" in clause and "、" in clause and re.search(r"(?:确认|核查|检查|验证|核对)", clause)
-           for clause in re.split(r"[。；]", stem)):
-        return True
+    for clause in re.split(r"[。；]", stem):
+        if not ("____" in clause and "、" in clause):
+            continue
+        if re.search(r"确认|核查|检查|核对|是不同指标", clause):
+            return True
+        # 有明确验收对象和分项要求时允许检查清单。其他已列出的项目不能再作干扰项。
+        if "验证" in clause and (not re.search(r"分别验证|要验证|须验证|需验证", clause)
+                                or any(c != term and c in clause for c in choices)):
+            return True
+        # 开放的选型依据并非穷举；仅挖掉其中一项时，其他合理指标也能填入。
+        if re.search(r"应(?:该)?(?:通过|依据|考虑|结合|比较)|分别配置", clause) and re.search(
+                r"(?:、|与|和|及)\s*____|____\s*(?:、|与|和|及)", clause):
+            return True
     if re.search(r"(?:一个|一种)(?:模型|算法|组件|结构|工具|方法|系统)[，,]?"
                  r"(?:叫做|叫作|名为|称作)\s*____[。！.]?$", stem):
         return True
@@ -146,9 +194,11 @@ def _verified_cloze(q: dict, entries: list[dict]) -> tuple[list[dict], str, str]
         return [], "", "选项重复或包含不可用内容"
     known = {e["id"]: e for e in entries}
     term = options[answer]
-    # 复合协议名称可能同时包含正确选项，例如 SSE 与 HTTP+SSE。
+    # 复合协议或限定字段名可能包含答案，如 SSE 与 HTTP+SSE、ID 与 task_id。
     if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]+", term) and any(
-            i != answer and term.casefold() in re.split(r"\s*[+/]\s*", v.casefold())
+            i != answer and (term.casefold() in re.split(r"\s*[+/]\s*", v.casefold())
+                             or (term.isupper() and "_" not in term
+                                 and v.casefold().endswith("_" + term.casefold())))
             for i, v in enumerate(options)):
         return [], "", "干扰项的组合名称包含答案"
     sources = []
@@ -218,6 +268,12 @@ def repeat_issue(question: dict, kept: list[dict]) -> str:
             return "同一原句重复出题"
         if target == term:
             return "重复考点"
+        # 问英文全名时，另一题题干直接给出该名称就会泄题。普通技术词可在相邻问题中复用。
+        for source, sibling in ((question, other), (other, question)):
+            name = source.get("tested_term", "")
+            if (re.fullmatch(r"[A-Z][A-Za-z0-9]+(?: [A-Z][A-Za-z0-9]+){2,}", name)
+                    and name in sibling.get("q", "")):
+                return "其他题干已给出完整名称"
     return ""
 
 

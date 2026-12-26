@@ -82,3 +82,94 @@ class QuizBenchmarkTests(unittest.TestCase):
             self.ratings.write_text(json.dumps({"baseline": saved}), "utf8")
             with self.subTest(key=key), self.assertRaises(ValueError):
                 bench.score("baseline")
+
+    def test_rates_require_independent_complete_review(self):
+        """旧批次无合格清单、评分不完整、指纹变化时均只计算可直接观察的录取率。"""
+        for saved in (self.saved, {**self.saved, "eligible": ["01-2"]},
+                      {**self.saved, "eligible": ["01-2"], "sha256": "changed"}):
+            self.ratings.write_text(json.dumps({"baseline": saved}), "utf8")
+            report = bench.score("baseline")
+            self.assertIsNone(report["raw"]["candidate_pass_rate"])
+            self.assertEqual(report["raw"]["return_rate"], 3 / 6)
+            self.assertEqual(report["replay"]["request_pass_rate"], 1 / 6)
+            self.assertEqual(report["replay"]["candidate_pass_rate"], 1 / 4)
+            for subset in (report["historical"], report["replay"]):
+                if subset is not None:
+                    for key in ("tp", "fp", "fn", "tn", "false_reject_rate", "false_accept_rate",
+                                "precision", "false_reject_ids", "false_accept_ids"):
+                        self.assertIsNone(subset[key])
+
+    def test_decisions_ignore_supplements_and_distinguish_duplicates(self):
+        """四项全过的重复题不能作为误拦，缺席章节和补题均不形成真假样本。"""
+        ratings = {**self.saved["ratings"], "01-3": ["1111", "同组重复"], "01-4": ["0000", "格式错误"]}
+        saved = {**self.saved, "ratings": ratings, "eligible": ["01-2"], "accepted": ["01-3"]}
+        self.ratings.write_text(json.dumps({"baseline": saved}), "utf8")
+        report = bench.score("baseline")
+        raw, old, new = report["raw"], report["historical"], report["replay"]
+        self.assertEqual((raw["count"], raw["all_pass"], raw["eligible"]), (4, 2, ["01-2"]))
+        for subset in (raw, old, new):
+            self.assertEqual(subset["request_pass_rate"], 1 / 6)
+            self.assertEqual(subset["candidate_pass_rate"], 1 / 4)
+        metrics = ("tp", "fp", "fn", "tn", "false_reject_rate", "false_accept_rate", "precision")
+        self.assertEqual([old[key] for key in metrics], [0, 1, 1, 2, 1, 1 / 3, 0])
+        self.assertEqual([new[key] for key in metrics], [1, 0, 0, 3, 0, 0, 1])
+        self.assertEqual(old["false_reject_ids"], ["01-2"])
+        self.assertEqual(old["false_accept_ids"], ["01-3"])
+        self.assertEqual(new["false_reject_ids"], [])
+        self.assertEqual(new["false_accept_ids"], [])
+
+    def test_same_batch_over_under_and_empty_with_partial_review(self):
+        """同一份答卷分节返回 4、1、0 题。仅在盲审完整时比较两套规则的误拦。"""
+        bench.BATCHES["baseline"].append(("a", 3, "job"))
+        data.course_sections.return_value.append({"title": "主题三"})
+        sample = json.loads((self.folder / "02.input.json").read_text("utf8"))
+        sample.update(name="03", section=3, title="主题三")
+        (self.folder / "03.input.json").write_text(json.dumps(sample), "utf8")
+        valid = json.loads(self.reply.read_text("utf8"))[1]
+        (self.folder / "02.response.txt").write_text(json.dumps([valid]), "utf8")
+        (self.folder / "03.response.txt").write_text("[]", "utf8")
+        _, digest = bench.read_samples("baseline")
+        ratings = {**self.saved["ratings"], "02-1": ["1111", "符合"]}
+        saved = dict(sha256=digest, ratings=ratings, accepted=["01-2"], supplements=3,
+                     eligible=["01-2", "02-1"])
+        for complete in (False, True):
+            if complete:
+                ratings["01-4"] = ["0000", "格式错误"]
+            self.ratings.write_text(json.dumps({"baseline": saved}), "utf8")
+            report = bench.score("baseline")
+            raw, old, new = report["raw"], report["historical"], report["replay"]
+            self.assertEqual((report["requested"], raw["count"], raw["missing"]), (9, 5, 5))
+            self.assertEqual(raw["return_rate"], 4 / 9)
+            self.assertEqual(raw["request_pass_rate"], 2 / 9 if complete else None)
+            self.assertEqual((old["request_pass_rate"], old["candidate_pass_rate"]), (1 / 9, 1 / 5))
+            self.assertEqual((new["request_pass_rate"], new["candidate_pass_rate"]), (2 / 9, 2 / 5))
+            self.assertEqual(old["false_reject_ids"], ["02-1"] if complete else None)
+            self.assertEqual(old["false_reject_rate"], 0.5 if complete else None)
+            self.assertEqual(new["false_reject_rate"], 0 if complete else None)
+            self.assertEqual(new["tn"], 3 if complete else None)
+
+    def test_zero_denominators_are_explicit(self):
+        """无合格题、无不合格题、无录取或无候选时分别处理对应指标。"""
+        candidates = {"01-1": ""}
+        rejected = bench._decisions([], [], candidates)
+        self.assertIsNone(rejected["false_reject_rate"])
+        self.assertEqual(rejected["false_accept_rate"], 0)
+        self.assertIsNone(rejected["precision"])
+        good = bench._decisions(["01-1"], ["01-1"], candidates)
+        self.assertIsNone(good["false_accept_rate"])
+        self.assertEqual(good["precision"], 1)
+        self.assertEqual(bench._pass_rates([], {}, {}), dict(request_pass_rate=None, candidate_pass_rate=None))
+        self.reply.unlink()
+        report = bench.score("baseline")
+        self.assertIsNone(report["replay"]["candidate_pass_rate"])
+        self.assertEqual(report["replay"]["request_pass_rate"], 0)
+        self.assertEqual(report["missing_responses"], ["01", "02"])
+
+    def test_eligibility_cannot_authorize_failed_or_unknown_candidates(self):
+        """独立合格清单只接受有依据的唯一编号，不能以错题充当正例。"""
+        ratings = {**self.saved["ratings"], "01-4": ["0000", "格式错误"]}
+        for keys in (["01-2", "01-2"], ["01-3"], ["02-1"], "01-2"):
+            saved = {**self.saved, "ratings": ratings, "eligible": keys}
+            self.ratings.write_text(json.dumps({"baseline": saved}), "utf8")
+            with self.subTest(eligible=keys), self.assertRaises(ValueError):
+                bench.score("baseline")

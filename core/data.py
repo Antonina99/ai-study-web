@@ -1008,17 +1008,23 @@ def check_quiz_validation() -> dict:
     sample = dict(source_id=entry["id"], quote=sentence, answer_text="Embedding",
                   distractors=["Rerank", "OCR", "ASR"])
 
-    def validate(**changes):
-        """对同一条真实引文应用不同选项或来源，返回验收结果。"""
+    def validate(sources=entries, **changes):
+        """通过真实解析与校验流程检查样题和对照题。"""
         parsed = llm.parse_question_json(json.dumps({**sample, **changes}))
-        return quality.verified_quiz(parsed[0], entries)[0] if parsed else None
+        return quality.verified_quiz(parsed[0], sources)[0] if parsed else None
 
     valid = validate()
+    unrelated = {"id": "note-1", "text": "业务项目采用混合检索提供查询入口。"}
+    selected = quiz_sources.select([entry, unrelated], section)
+    checklist = {"id": "guide-1", "text": "选型时应考虑数据、效果和成本。"}
     checks = {
         "答案可还原导读原句 [guide-4]": bool(valid and valid["citations"][0]["quote"] == sentence),
         "拦截错误出处": validate(source_id="guide-5") is None,
         "拦截等值选项": validate(distractors=["1 秒", "1000 ms", "2 秒"]) is None,
         "拦截同句换空": bool(valid and quality.repeat_issue({**valid, "tested_term": "向量数据库"}, [valid])),
+        "排除跨章资料": [e["id"] for e in selected] == ["guide-4"],
+        "拦截开放式多解": validate([checklist], source_id=checklist["id"], quote=checklist["text"],
+                                  answer_text="成本", distractors=["延迟", "吞吐量", "内存"]) is None,
     }
     return {"ok": all(checks.values()),
             "results": [("通过 · " if passed else "失败 · ") + label for label, passed in checks.items()]}
