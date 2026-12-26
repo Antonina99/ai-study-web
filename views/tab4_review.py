@@ -62,6 +62,8 @@ def render_error_notebook_tab():
             if item.get("analysis"):
                 st.info(f"💡 **AI 解析**：{item['analysis']}")
 
+            workspace_ui.render_sources(item.get("question_data", {}).get("citations", []))
+
     json_data = json.dumps(
         st.session_state.error_notebook, ensure_ascii=False, indent=2, default=str
     )

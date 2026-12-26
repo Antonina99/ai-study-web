@@ -13,3 +13,6 @@ venv/
 learning_tracker.db
 _knowledge_cache.json
 .course_review/
+assets/material_files/
+assets/retrieval/
+课程原文及导读/*_笔记.docx

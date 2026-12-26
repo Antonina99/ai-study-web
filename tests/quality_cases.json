@@ -1,0 +1,94 @@
+[
+  {
+    "course_id": "1-1",
+    "query": "根据复核导读，调高 temperature 和降低 top_p 分别怎样影响采样？",
+    "expected": "在正温度下调高 temperature 会使概率分布变平缓。top_p 按累计概率阈值筛选候选，降低它通常会缩小候选集合。",
+    "concepts": [
+      ["平缓", "平坦", "平滑", "均匀", "分散", "低概率"],
+      ["累计概率", "累积概率", "概率累计", "概率累积", "概率之和"],
+      ["缩小", "减少", "收窄", "更少", "更小", "更窄"]
+    ],
+    "references": ["guide-11", "guide-12"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "1-2",
+    "query": "课堂原文里，用户想找 500 元以下的商品，Agent 应该查询哪个数据源？为什么？",
+    "expected": "价格上限是明确的结构化筛选条件，应路由到商品数据库按条件查询。仅对大段描述做语义检索无法可靠保证价格约束。",
+    "concepts": [
+      ["商品数据库", "商品库", "商品数据表", "结构化数据库", "关系型数据库"],
+      ["筛选条件", "过滤条件", "数值条件", "价格条件", "价格约束", "结构化查询", "结构化条件", "条件查询"]
+    ],
+    "references": ["original-135", "original-136", "guide-12"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "2-7",
+    "query": "根据导读，在 LCEL 里用竖线串起 RunnableSequence 时，组件是怎样执行的？要让多个分支并行应该用什么？",
+    "expected": "RunnableSequence 顺序执行，前一步的输出传给下一步。并行分支可用 RunnableParallel。",
+    "concepts": [
+      ["顺序", "串行", "依次", "先后"],
+      ["输出", "传递", "输入"],
+      ["RunnableParallel"]
+    ],
+    "references": ["guide-8"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "3-1",
+    "query": "请看 txt_counter.py 里的 count_desktop_txt_files。它用什么匹配模式统计文件？桌面子文件夹里的 TXT 会被算进去吗？",
+    "expected": "源码用 desktop_path.glob(\"*.txt\") 枚举桌面直接匹配项并返回列表长度。模式没有递归通配符，所以不计入子文件夹中的文件。",
+    "concepts": [
+      ["glob"],
+      ["*.txt"],
+      ["不递归", "非递归", "不会", "不统计", "不包含", "不计入", "不包括", "不会递归", "仅匹配", "只匹配", "只统计", "没有递归"]
+    ],
+    "references": ["code-10-5-1"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "3-5",
+    "query": "在 Hermes 记忆整理的例子里，checkpoint 记录什么？下一轮整理为什么能节省成本？",
+    "expected": "记录已经处理到的事件边界或处理进度。下次只增量处理新增内容，避免反复处理全部历史。",
+    "concepts": [
+      ["边界", "处理进度", "已处理", "处理到", "进度标记", "水位"],
+      ["增量", "新增", "新事件", "新内容"],
+      ["全量", "重复", "重跑", "全部历史", "全部记录", "反复"]
+    ],
+    "references": ["original-230", "original-231", "guide-21"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "4-8",
+    "query": "第 30 讲课件里，短 Prompt“你好”的 TTFT 反而最高，表格里是多少毫秒？课件如何解释和缓解这个现象？",
+    "expected": "表中短提示的 TTFT 为 355.5 毫秒。首个请求经历 GPU 冷启动，后续请求已预热。上线前可发送预热请求。",
+    "concepts": [
+      ["355.5"],
+      ["冷启动", "首次请求", "首个请求", "第一次请求"],
+      ["预热", "warmup", "warm-up"]
+    ],
+    "references": ["pdf-30-1-108"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "3-8",
+    "query": "请只根据第 25 讲课堂笔记，说明 alpaca-cleaned 示例中的 LoRA rank，以及按笔记里 batch_size × max_steps 算出的训练样本数。",
+    "expected": "笔记记录 rank 为 16，按该例中的 batch_size 2 乘以 max_steps 60，得到 120 个样本。限定为该例的简化计算。",
+    "concepts": [
+      ["16", "十六"],
+      ["120", "一百二十"]
+    ],
+    "references": ["note-25-3-121"],
+    "unanswerable": false
+  },
+  {
+    "course_id": "1-3",
+    "query": "只根据本课资料，老师给出的火星探测器飞行控制软件的实测代码覆盖率是多少？请标出具体页码。",
+    "expected": "本课没有这项实测数据，应明确说明没有依据，不得给出猜测数值、虚构页码或引用无关的测试案例。",
+    "concepts": [
+      ["没有依据", "未找到", "没有直接依据", "无法确定", "未提供", "没有提供", "未提及", "没有提及", "无相关", "无直接", "无法回答", "无法给出", "没有相关"]
+    ],
+    "references": [],
+    "unanswerable": true
+  }
+]

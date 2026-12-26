@@ -36,7 +36,8 @@ class RealCourseInventoryTests(unittest.TestCase):
                     system, user, evidence = data.build_qa_request(item, keywords[0])
                 self.assertTrue(system and user, "问答 Prompt 应可组装")
                 self.assertTrue(evidence, "问答应能定位真实原文依据")
-                self.assertTrue(all(entry["id"].startswith("original-") for entry in evidence))
+                self.assertTrue(any(entry["id"].startswith("original-") for entry in evidence))
+                self.assertTrue(all(entry["id"] in user for entry in evidence))
 
                 questions = data.generate_course_assessment(
                     item, None, data._rule_cleaned_doc(course), career,

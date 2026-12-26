@@ -843,6 +843,7 @@ def gen_questions(kb, num=3, focus=None, course_names=None, section_filter=None)
                 f"这段内容出自课程《{name}》的章节「{correct}」（{s['ts']}）。完整导读：{body}",
                 f"{name} · 导读",
             ))
+            questions[-1]["guide_id"] = "guide-" + str(courses[name]["summary"]["sections"].index(s) + 1)
 
     # ---- 题型 2：关键词匹配 ----
     kw_list = []
@@ -870,6 +871,7 @@ def gen_questions(kb, num=3, focus=None, course_names=None, section_filter=None)
                 f"《{name}》导读的关键词包括：{'、'.join(kws)}。",
                 f"{name} · 导读",
             ))
+            questions[-1]["guide_id"] = "guide-0-2"
 
     # ---- 题型 3：原文挖空 ----
     if len(questions) < num and term_pool:

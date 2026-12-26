@@ -176,10 +176,24 @@ RAG 向量检索 重排
 
 ## 5. Streamlit Community Cloud
 
+本项目的[线上课程平台](https://antonina99-ai-study-web-app-xww6wv.streamlit.app/)对应 GitHub 仓库 `Antonina99/ai-study-web`，分支 `main`，入口 `app.py`。
+
+### 随代码分发的知识库
+
+应用按运行环境自动选择后端。完整本地权重具备时使用 BGE-small-zh-v1.5 与 BGE-reranker-base。普通云端实例使用 `assets/course_index.npz`、`assets/cloud_materials.json` 与仓库的原文、导读和复核内容。无需 GPU、模型下载、外部推理密钥或本机路径。检索不调用生成接口。
+
+云端先做 BM25 和 512 维课程向量召回，再做 RRF 融合与蒸馏 Rerank。公开文档用 BGE 离线编码并中心化，查询用逆文档频率对课程词向量加权。每个词向量由 BGE 词向量和其所在片段的语义中心组成。文档与词向量按行量化为 int8。未收录的新文本临时采用同样的加权编码，课程变更后建议重新构建。索引保存内容哈希和数值参数，不含运行脚本。
+
+排序模型由本机 BGE-reranker-base 对导读标题与候选片段的 4,581 对打分训练，依据向量相似度、局部和整体词项覆盖、标识符、数字等 10 项特征，通过 24 个隐藏单元输出打分。它在 CPU 上近似教师排序，无法完全复现完整模型的语义判断。索引缺失或损坏时降级到 BM25、字符向量和规则重排，自检会显示未通过。
+
+在已配置完整 BGE 的构建机，从已核准发布的课程目录运行 `python -m core.build_index`。构建时只使用已关联课程原文、导读和公开摘要，不扫描私有附件目录。同步提交新索引与已复核的摘要和题库。不要上传 `assets/material_files/`、`assets/retrieval/`、`.course_review/` 或个人课堂笔记。
+
+### 发布和验收
+
 1. 将代码、`requirements.txt` 和需要公开使用的课程 DOCX 推送到 Git 仓库。
 2. 不提交 `.venv/`、`__pycache__/` 和 `_knowledge_cache.json`。
 3. 在 Streamlit Community Cloud 创建应用，入口文件选择 `app.py`。
-4. 部署完成后打开应用，检查知识库覆盖、课程阅读和离线测评。
+4. 部署完成后打开应用，检查知识库覆盖、课程阅读和离线测评。展开侧栏「知识库检索自检」，运行后应显示「BM25 + BGE 课程向量 · 蒸馏 Rerank」，并命中导读、课件和代码三处依据。若仍是旧版，可在 Community Cloud 管理界面重启该应用，再复测。
 
 课程 DOCX 会随仓库一起部署。包含私密或无权公开的转写文字时，不应放进公开仓库；应使用私有仓库或自管服务器，并按实际授权控制访问。
 

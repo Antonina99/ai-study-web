@@ -158,7 +158,10 @@ class CourseCleaningTests(unittest.TestCase):
         for note in course["reviewed_assets"]["notes"]:
             self.assertIn(note, prompt)
         originals = {entry["id"]: entry["text"] for entry in kb.course_original_entries(course)}
-        self.assertTrue(all(entry["text"] == originals[entry["id"]] for entry in evidence))
+        raw = [e for e in evidence if e["id"].startswith("original-")]
+        self.assertTrue(raw)
+        self.assertTrue(all(e["text"].strip("…") in originals[e["id"]] for e in raw))
+        self.assertTrue(any(e["section"] == "复核导读" for e in evidence))
 
 
 if __name__ == "__main__":

@@ -24,21 +24,15 @@ def _clean_option_text(text):
 
 
 def _render_question_evidence(q, key):
-    """展示题目携带的已验证课程原文依据。"""
+    """展示题目携带的已验证课程资料出处。"""
     citations = q.get("citations") or []
     if citations:
-        with st.expander(f"📎 查看课程原文依据（{len(citations)}）", key=key):
-            for entry in citations:
-                st.markdown(
-                    f"**《{entry['course']}》 · {entry['section']} · "
-                    f"{entry['marker']} · `{entry['id']}`**"
-                )
-                st.write(entry["text"])
-                st.divider()
-    elif "AI 实战题" in str(q.get("source", "")):
-        st.warning(q.get("citation_status") or "当前课程原文中未找到可核对依据。")
+        with st.expander(f"📎 查看课程资料出处（{len(citations)}）", key=key):
+            workspace_ui.render_sources(citations)
+    elif q.get("question_kind") == "course_ai":
+        st.warning(q.get("citation_status") or "没有可核对的课程资料出处。")
     else:
-        st.caption("本题来自内置通用题库，没有课程原文引用。")
+        st.caption("本题来自内置通用题库，没有课程资料引用。")
 
 
 def generate_quiz(units, num_q, selected_job):
@@ -51,14 +45,26 @@ def generate_quiz(units, num_q, selected_job):
     job_name = job.get("name", selected_job)
 
     if api_key and ai_units:
-        with st.spinner("🤖 AI 正在基于清洗干货与求职方向生成实战面试题…"):
-            questions = data.ai_gen_questions(ai_units, num_q, api_key, model, selected_job)
-        if questions:
-            st.success(f"✅ 本次题目由 AI 结合课程干货与【{job_name}】方向生成（实战 / 面试取向）。")
-
+        with st.spinner("正在检索课程资料，生成实战面试题…"):
+            try:
+                questions = data.ai_gen_questions(ai_units, num_q, api_key, model, selected_job)
+            except Exception:
+                questions = []
     if not questions:
+        for unit in ai_units:
+            questions = data.supplement_questions(questions, unit["kb_name"], data.unit_section(unit), num_q)
+            if len(questions) >= num_q:
+                break
+    if questions:
+        ai_count = sum(q.get("question_kind") == "course_ai" for q in questions)
+        practice_count = sum(q.get("source") == "本地实战题" for q in questions)
+        local_count = len(questions) - ai_count - practice_count
+        st.success(f"【{job_name}】AI 资料题 {ai_count} 道，本地实战题 {practice_count} 道，导读填空 {local_count} 道。")
+        if len(questions) < num_q:
+            st.caption(f"当前范围可核对的题目不足，本次提供 {len(questions)} / {num_q} 道。")
+    else:
         questions = data.fallback_questions(job.get("fallback_job", "agent_developer"), num_q)
-        st.caption("🔌 离线兜底：未配置 Key 或 AI 出题失败，已使用【内置实战题库】（非课程索引题；建议配置 API Key 体验 AI 实战出题）。")
+        st.caption("已使用内置实战题库。这组通用题不引用课程资料。")
 
     st.session_state.quiz = questions
     st.session_state.quiz_direction = selected_job
@@ -82,7 +88,7 @@ def submit_quiz(quiz):
 
 def clear_answers():
     """清空 Tab2 作答状态键（ans_*）。"""
-    for k in [k for k in st.session_state.keys() if k.startswith("ans_")]:
+    for k in [k for k in st.session_state.keys() if k.startswith(("ans_", "ai_explain_"))]:
         del st.session_state[k]
 
 
@@ -198,9 +204,9 @@ def render_tab2(selected_job):
     api_key = st.session_state.get("api_key", "").strip()
     model = st.session_state.get("llm_model", llm.DEFAULT_MODEL)
     if api_key:
-        st.caption(f"🤖 AI 模式已开启（`{model}`）：AI 实战出题（基于清洗干货 + 求职方向）+ AI 错题深度解析。")
+        st.caption(f"使用 `{model}` 按求职方向和检索到的课程资料出题。可在解析中查看引用出处。")
     else:
-        st.caption("🔌 离线模式：未配置 API Key，使用【内置实战题库】兜底。建议在左侧「API 设置」填入 Key，开启 AI 实战出题与错题解析。")
+        st.caption("离线模式使用内置实战题库。填写 API Key 后可按课程资料生成题目与错题解析。")
 
     job = data.CAREER_DIRECTIONS.get(selected_job, {})
 
@@ -265,6 +271,8 @@ def render_tab2(selected_job):
     with col_opt:
         num_q = st.slider("题目数量", min_value=1, max_value=8, value=3)
         st.write("")
+        if st.session_state.get("api_key"):
+            st.caption("会将课程文字及检索到的课件、课堂笔记、代码片段发送给所选模型。")
         if st.button("🎯 生成题目", type="primary", use_container_width=True):
             generate_quiz(units, num_q, selected_job)
 

@@ -17,7 +17,7 @@ import re
 
 import streamlit as st
 
-from core import kb, llm
+from core import kb, llm, practice, quality, retrieval, evidence as sources
 from core.terminology import TERMINOLOGY_VERSION, terminology_prompt
 
 COURSE_CLEAN_CHUNK_CHARS = 24000
@@ -351,6 +351,13 @@ def shuffle_question(q):
     q2 = dict(q)
     q2["options"] = [o for o, _ in z]
     q2["answer"] = next(i for i, (_, idx) in enumerate(z) if idx == ans)
+    if q.get("verified_completion") or q.get("question_kind") == "course_text":
+        return q2  # 原句里出现的英文字母也属于引用，不能随选项位置重写。
+    indices = [idx for _, idx in z]
+    if q.get("analysis"):
+        q2["analysis"] = {k: quality.remap_letters(v, indices) for k, v in q["analysis"].items()}
+    if q.get("explain"):
+        q2["explain"] = quality.remap_letters(q["explain"], indices)
     return q2
 
 
@@ -929,43 +936,66 @@ def _query_terms(text):
 
 
 def course_evidence(item, query="", section=None, limit=4):
-    """从指定课程/章节返回真实原文依据，标识和时间戳均由知识库生成。"""
-    course = KB["courses"].get((item or {}).get("kb_name")) or {}
-    entries = kb.course_original_entries(course)
-    if section:
-        allowed = {id(segment) for segment in kb.section_original_segments(course, section)}
-        original_segments = ((course.get("original") or {}).get("segments") or [])
-        allowed_indexes = {index for index, segment in enumerate(original_segments, 1)
-                           if id(segment) in allowed}
-        entries = [entry for entry in entries if entry["index"] in allowed_indexes]
-    if not entries:
-        return []
+    """兼容只需要原文的调用，仍按限定范围检索。"""
+    title = (item or {}).get("kb_name")
+    course = KB["courses"].get(title) or {}
+    entries = list(sources.originals(course, title, section))
+    if not query:
+        return entries[:limit]
+    return retrieval.search(entries, query[:400], _query_terms(query[:400]))[:limit]
 
-    terms = _query_terms(query)
-    scored = []
-    for entry in entries:
-        lowered = entry["text"].casefold()
-        score = sum((len(term) ** 2) * lowered.count(term) for term in terms)
-        if score:
-            scored.append((score, entry))
-    if scored:
-        selected = [entry for _, entry in sorted(scored, key=lambda pair: (-pair[0], pair[1]["index"]))[:limit]]
-    elif terms:
+
+def learning_evidence(item, query="", section=None):
+    """问答、课程测评与智能自测共用检索范围，整课出题侧重课程主题。"""
+    title = item.get("kb_name")
+    course = KB["courses"].get(title)
+    if not course:
         return []
+    if isinstance(section, str):
+        section = {"title": section}
+    topic = (section or {}).get("title") or title
+    entries = list(sources.candidates(course, title, section, _query_terms(topic)))
+    overview = not query.strip() or query in (
+        "总结当前范围的核心知识点", "这些内容在面试中会怎么考？", "给我一个结合实际项目的例子")
+    if overview:
+        if section:
+            body = section.get("body") or next((e["text"] for e in entries
+                                               if e["id"].startswith("guide-")), "")
+            query = f"{topic} {body[:100]}"
+        else:
+            keywords = (course.get("summary") or {}).get("keywords") or []
+            query = topic + " " + " ".join(keywords[:8])
     else:
-        count = min(limit, len(entries))
-        indexes = [round(index * (len(entries) - 1) / max(1, count - 1)) for index in range(count)]
-        selected = [entries[index] for index in dict.fromkeys(indexes)]
+        entries = sources.restrict_sources(entries, query)
+    query = query.strip()[:400]
+    return retrieval.search(entries, query, _query_terms(query)[:64], overview)
 
-    section_name = (section or {}).get("title") if isinstance(section, dict) else ""
-    return [{**entry, "course": item.get("name") or item.get("kb_name") or "",
-             "section": section_name or "整门课程"} for entry in selected]
+
+def check_retrieval() -> dict:
+    """走真实检索路径校验各阶段和示例出处，无需密钥或主动发送内容。"""
+    items = {item["id"]: item for item in COURSE_INDEX}
+    checks = [
+        ("3-1", "根据导读，Function Calling 与 MCP 的边界是什么？", "guide-3"),
+        ("4-8", "第30讲课件中短 Prompt 的 TTFT 为什么最高？", "pdf-30-1-108"),
+        ("3-1", "请看 txt_counter.py，如何统计桌面文件？", "code-10-5-1"),
+    ]
+    results, methods = [], set()
+    ok = True
+    for cid, query, target in checks:
+        entries = learning_evidence(items.get(cid, {}), query)[:5]
+        method = entries[0].get("retrieval", "") if entries else ""
+        methods.add(method or "无结果")
+        hit = next((e for e in entries if e["id"] == target), None)
+        ok &= bool(hit and hit.get("vector_used") and hit.get("rerank_used"))
+        results.append(f"{query}\n" + (f"[{target}] {hit['marker']}" if hit else "未命中目标出处"))
+    return dict(ok=ok, results=results, method=" / ".join(sorted(methods)))
 
 
 def evidence_text(evidence):
     """把已验证引用格式化为 Prompt 上下文。"""
     return "\n\n".join(
-        f"[{entry['id']} | {entry['marker']}] {entry['text']}" for entry in evidence
+        f"[{entry['id']} | {entry['course']} | {entry['section']} | {entry['marker']}] {entry['text']}"
+        for entry in evidence
     )
 
 
@@ -980,12 +1010,33 @@ def verified_citations(citation_ids, evidence):
     return result
 
 
+_CITE = re.compile(r"(?<![a-zA-Z0-9_-])(?:original|guide|pdf|note|code)-(?:c?\d+)(?:-\d+)*(?![a-zA-Z0-9_-])")
+
+
+def answer_citations(answer, evidence):
+    return verified_citations(_CITE.findall(answer), evidence)
+
+
 def sanitize_answer_citations(answer, evidence):
-    """移除回答中不在白名单内的 original-N，防止展示虚构引用。"""
+    """所有来源均以本轮候选为准。"""
     allowed = {entry["id"] for entry in evidence}
-    return re.sub(r"original-\d+",
-                  lambda match: match.group(0) if match.group(0) in allowed else "无效引用已移除",
-                  str(answer or ""))
+    def bracket(match):
+        content = match[1]
+        if not _CITE.match(content):
+            return match[0]
+        # 定位信息只由本地资料渲染。模型写的页码、行号和区间不可信。
+        ids = re.split(r"[,，、]\s*", content.split("|")[0].strip())
+        return "".join(f"[{key}]" for key in ids if key in allowed) or "无效引用已移除"
+
+    text = re.sub(r"\[([^\[\]\n]+)\]", bracket, str(answer or ""))
+    return _CITE.sub(lambda m: m[0] if m[0] in allowed else "无效引用已移除", text)
+
+
+def finalize_answer(answer, evidence):
+    """助教整题缺证时不附带无关引用，局部缺证时保留已回答部分。"""
+    if quality.abstention(answer):
+        return "本轮资料未提供该信息，无法据此给出结论或出处。"
+    return sanitize_answer_citations(answer, evidence)
 
 
 def generate_practical_quiz(clean_text, career_direction, api_key, model, num_q=3, label="", evidence=None):
@@ -993,11 +1044,10 @@ def generate_practical_quiz(clean_text, career_direction, api_key, model, num_q=
 
     返回洗牌后的题目列表（含结构化 analysis）；未配置 Key / 无干货 / 解析失败时返回 []。
     """
-    if not api_key or not clean_text:
+    if not api_key or not clean_text or not evidence or num_q < 1:
         return []
-    clean_text = cleaned_course_context({"cleaned_text": clean_text})
-    if evidence:
-        clean_text += "\n\n【转写原文依据；可能含误识别，引用原样保留】\n" + evidence_text(evidence)
+    clean_text = cleaned_course_context({"cleaned_text": clean_text}, max_chars=1200)
+    clean_text += "\n\n【可引用资料】\n" + evidence_text(evidence)
     career_name, focus = career_prompt_params(career_direction)
     system = (llm.PRACTICAL_QUIZ_SYSTEM_PROMPT
               .replace("{career_name}", career_name)
@@ -1008,33 +1058,60 @@ def generate_practical_quiz(clean_text, career_direction, api_key, model, num_q=
             if not label else
             f"【范围】{label}\n请基于以下课程干货内容，为【{career_name}】方向生成 {num_q} 道求职实战单选题：\n\n{clean_text}")
     try:
-        # 生成题数越多输出越长，按题目数动态放宽 token 上限（单题约 900 token 预算）
-        max_tokens = max(2500, min(900 * num_q, 6000))
-        text = llm.call_llm(user, system, api_key, model, temperature=0.4, max_tokens=max_tokens)
+        max_tokens = max(1400, min(520 * num_q, 5000))
+        text = llm.call_llm(user, system, api_key, model, temperature=0.1, max_tokens=max_tokens)
         questions = llm.parse_question_json(text)
         if not questions:
             return []
-        out = []
-        for q in questions[:num_q]:
-            q["source"] = f"{label} · AI 实战题" if label else "AI 实战题"
-            q["citations"] = verified_citations(q.pop("citation_ids", []), evidence or [])
-            q["citation_status"] = ("已核对课程原文" if q["citations"]
-                                      else "当前课程原文中未找到可核对依据")
+        out, seen = [], set()
+        for candidate in questions:
+            if len(out) >= num_q:
+                break
+            q, issue = quality.verified_quiz(candidate, evidence)
+            if issue or quality.quiz_signature(q) in seen:
+                continue
+            seen.add(quality.quiz_signature(q))
+            q["source"] = f"{label} · AI 资料题" if label else "AI 资料题"
             out.append(shuffle_question(q))
         return out
     except Exception:
         return []
 
 
-def generate_practical_quiz_api(clean_text, career_direction, num_q=3, item=None, section=None):
+def generate_practical_quiz_api(clean_text, career_direction, num_q=3, item=None, section=None,
+                                api_key=None, model=None):
     """页面直接调用的实战出题入口：自动读取会话中的 API Key / 模型。"""
-    api_key = st.session_state.get("api_key", "").strip()
-    model = st.session_state.get("llm_model", llm.DEFAULT_MODEL)
-    evidence = course_evidence(item, "", section, limit=8) if item else []
+    api_key = api_key or st.session_state.get("api_key", "").strip()
+    model = model or st.session_state.get("llm_model", llm.DEFAULT_MODEL)
+    evidence = learning_evidence(item, section=section) if item else None
     return generate_practical_quiz(
         clean_text, career_direction, api_key, model,
         num_q=num_q, label="求职实战测评", evidence=evidence,
     )
+
+
+def supplement_questions(questions, title, section, num_q):
+    """优先用同一范围的可核对原句补题，不额外调用模型。"""
+    if len(questions) >= num_q:
+        return questions[:num_q]
+    course = KB["courses"].get(title) or {}
+    seen = {quality.quiz_signature(q) for q in questions}
+    pool = practice.questions(course, title, section)
+    pool.extend(quality.guided_practice(course, title, section, num_q))
+    local = [q for q in pool
+             if quality.quiz_signature(q) not in seen]
+    # 优先补充其他知识点，只有候选不足时才从同一句中抽取另一个术语。
+    quotes = {signature[0] for signature in seen}
+    local.sort(key=lambda q: quality.quiz_signature(q)[0] in quotes)
+    return questions + [shuffle_question(q) for q in local[:num_q - len(questions)]]
+
+
+def unit_section(unit):
+    """自测中离线补题与在线出题共用同一个章节边界。"""
+    if unit.get("section_id") or unit.get("section_ts") or unit.get("section_title"):
+        return {"id": unit.get("section_id"), "ts": unit.get("section_ts"),
+                "title": unit.get("section_title")}
+    return None
 
 
 def ai_gen_questions(units, num_q, api_key, model, career_direction):
@@ -1051,14 +1128,8 @@ def ai_gen_questions(units, num_q, api_key, model, career_direction):
         course = KB["courses"].get(kb_name)
         if not course:
             continue
-        section = None
-        if unit.get("section_id") or unit.get("section_ts") or unit.get("section_title"):
-            section = {
-                "id": unit.get("section_id"),
-                "ts": unit.get("section_ts"),
-                "title": unit.get("section_title"),
-            }
-        cleaned = get_cleaned({**unit, "kb_name": kb_name}, api_key, model)
+        section = unit_section(unit)
+        cleaned = None if section else get_cleaned({**unit, "kb_name": kb_name}, api_key, model)
         if not section and cleaned and cleaned.get("ok") and cleaned.get("cleaned_text"):
             ctx = cleaned_course_context(cleaned)
         else:
@@ -1070,15 +1141,12 @@ def ai_gen_questions(units, num_q, api_key, model, career_direction):
             scope_desc += " / " + unit["section_title"]
         label = f"自测 · {scope_desc}" if scope_desc else "自测"
         try:
-            evidence = course_evidence(
-                {"name": unit.get("name"), "kb_name": kb_name},
-                unit.get("section_title") or unit.get("name") or "",
-                section, limit=8,
-            )
+            evidence = learning_evidence(unit, section=section)
             qs = generate_practical_quiz(
                 ctx, career_direction, api_key, model, num_q=num_q,
                 label=label, evidence=evidence,
             )
+            qs = supplement_questions(qs, kb_name, section, num_q)
             if qs:
                 return qs
         except Exception:
@@ -1127,7 +1195,7 @@ def build_qa_request(item, question, section=None):
     else:
         ctx = ""
 
-    if not ctx:
+    if not ctx and not section:
         cleaned = get_cached_cleaned(item, st.session_state.get("llm_model"))
         if cleaned and cleaned.get("cleaned_text"):
             ctx = cleaned_course_context(cleaned, max_chars=6000)
@@ -1136,11 +1204,16 @@ def build_qa_request(item, question, section=None):
             ctx = kb.kb_course_context(course, max_chars=6000)
             scope_desc = "整门课程"
 
-    history = st.session_state.get("chat_msgs", [])[-6:]
+    history = [m for m in st.session_state.get("chat_msgs", []) if not m.get("local_only")][-6:]
     hist_txt = "\n".join(f"{m['role']}: {m['content']}" for m in history)
+    hist_txt = _CITE.sub("历史引用", hist_txt)[-3500:]
 
-    evidence = course_evidence(item, question, section if isinstance(section, dict) else None, limit=4)
-    evidence_block = evidence_text(evidence) or "（当前范围没有可用的课程原文依据）"
+    evidence = learning_evidence(item, question, section)
+    if "只根据" in question or "仅根据" in question or "仅限" in question:
+        ctx = "本轮限于用户指定的资料。"
+    elif evidence:
+        ctx = ctx[:1200]
+    evidence_block = evidence_text(evidence) or "（当前范围没有可用资料）"
     review_notes = (course.get("reviewed_assets") or {}).get("notes", [])
     review_block = ""
     if review_notes:
@@ -1152,7 +1225,7 @@ def build_qa_request(item, question, section=None):
     user = (
         f"当前课程：《{item.get('name', '')}》\n"
         f"【当前学习范围】{scope_desc}\n\n"
-        f"【已验证课程原文依据】\n{evidence_block}\n\n"
+        f"【本轮可引用资料】\n{evidence_block}\n\n"
         f"【课程导读/整理内容（只能辅助理解，不能作为原文引用）】\n{ctx}\n\n"
         f"{review_block}"
         f"【最近对话】\n{hist_txt}\n\n"
@@ -1163,13 +1236,14 @@ def build_qa_request(item, question, section=None):
 
 def _offline_question_evidence(item, question, section=None):
     """为离线原文题按真实时间戳回填引用；导读题不伪装成原文引用。"""
+    course = KB["courses"].get(item.get("kb_name")) or {}
     if "· 原文" not in str(question.get("source_detail") or question.get("source", "")):
-        return []
+        return verified_citations([question.get("guide_id")],
+                                  sources.guides(course, item["kb_name"], section))
     match = re.search(r"原文\s+([^\s]+)\s+处", question.get("explain", ""))
     if not match:
         return []
     marker = match.group(1)
-    course = KB["courses"].get(item.get("kb_name")) or {}
     for entry in kb.course_original_entries(course):
         if entry["marker"] == marker:
             return [{**entry, "course": item.get("name") or item.get("kb_name") or "",
@@ -1182,13 +1256,18 @@ def generate_course_assessment(item, section, clean_text, career_direction,
     """课程页测评的 AI → 课程文字 → 通用题库三级降级链。"""
     questions = []
     if api_key:
-        questions = generate_practical_quiz_api(
-            clean_text, career_direction, num_q=num_q, item=item, section=section,
-        )
+        try:
+            questions = generate_practical_quiz_api(
+                clean_text, career_direction, num_q=num_q, item=item, section=section,
+                api_key=api_key, model=model,
+            )
+        except Exception:
+            questions = []
         for question in questions:
             question["question_kind"] = "course_ai"
-            question["source"] = "AI 课程原文题"
-
+            question["source"] = "AI 课程资料题"
+    if item.get("kb_name"):
+        questions = supplement_questions(questions, item["kb_name"], section, num_q)
     if not questions and item.get("kb_name"):
         section_filter = None
         if section:
@@ -1204,7 +1283,7 @@ def generate_course_assessment(item, section, clean_text, career_direction,
                                   else "课程导读题")
             question["citations"] = _offline_question_evidence(item, question, section)
             question["citation_status"] = (
-                "已核对课程原文" if question["citations"]
+                "已核对课程资料出处" if question["citations"]
                 else "本题依据课程导读生成，没有对应的原文片段引用"
             )
 

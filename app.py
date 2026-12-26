@@ -11,14 +11,14 @@
 
 说明：
 - 求职方向 5 选 1，贯穿课程知识图谱、实战出题与错题解析（focus 强约束注入）。
-- 课程整理和测评提供离线规则兜底；AI 助教需要有效 API Key。
+- 课程整理和测评提供离线规则兜底，助教无密钥时可检索本地资料。
 - 学习进度（章节打卡）与错题本保存在 Session State（本次会话内有效，不落盘 SQLite），
   错题本可在「错题复习」Tab 一键导出 JSON。
 """
 
 import streamlit as st
 
-from core import data, llm
+from core import cloud_materials, data, llm, materials
 from views import tab1_course, tab2_quiz, tab3_assistant, tab4_review, workspace_ui
 
 st.set_page_config(page_title="AI 大模型实战求职助手", layout="wide")
@@ -113,14 +113,14 @@ def render_sidebar():
         if st.session_state.api_key:
             st.caption("✅ 已配置，AI 实战出题 / 错题解析 / 助教均已启用。")
         else:
-            st.caption("🔌 离线模式：内置题库与规则降级可完整演示。")
+            st.caption("离线模式可检索课程资料、查看出处和使用离线题库。")
 
         st.divider()
         with st.expander("📖 使用说明"):
             st.markdown(
                 "**Tab 1** 课程学习：模块 → 课程 → 章节级联；课程精华、可折叠岗位课程路径与当前课程知识树、考点测评、章节速览和原文查找。\n\n"
                 "**Tab 2** 智能自测与刷题：AI 实战出题优先，失败时使用内置题库；提交后查看结构化解析与可选的 AI 错题深度解析。\n\n"
-                "**Tab 3** 课程 AI 助教：结合当前课程/章节文字提问，回答附带可核对的原文依据。\n\n"
+                "**Tab 3** 课程 AI 助教可检索原文、导读、课件、笔记和代码。无密钥时可查看本地片段与出处。\n\n"
                 "**Tab 4** 错题复习：本会话内答错的题目集中展示，支持一键导出 JSON。\n\n"
                 "📈 学习进度与错题本保存在本次会话中（不落盘），刷新页面会清空；可在「Tab 4」导出错题本备份。"
             )
@@ -134,6 +134,20 @@ def render_sidebar():
             "已绑定转写文字的课程",
             key="sidebar_kb_metric",
         )
+        if not materials.catalog():
+            count = sum(map(len, cloud_materials.lessons().values()))
+            st.caption(f"配套资料精选摘要 · {count} 条")
+        with st.expander("知识库检索自检"):
+            st.caption("用课程中的示例问题核对实际召回和重排方式，不调用生成模型。")
+            if st.button("运行检索自检", key="check_retrieval"):
+                report = data.check_retrieval()
+                if report["ok"]:
+                    st.success(report["method"])
+                else:
+                    st.warning("检索组件或示例出处未通过自检，请检查索引。")
+                    st.caption(report["method"])
+                for row in report["results"]:
+                    st.text(row)
         if data.newly_added:
             with st.expander("本次载入的课程资料"):
                 for name in data.newly_added:
@@ -177,7 +191,7 @@ def main():
         tab4_review.render_error_notebook_tab()
 
     st.divider()
-    st.caption("数据源：`课程原文及导读/` 目录下的 docx 课程原文与导读；AI 输出请以实际为准。")
+    st.caption("可展开出处核对课程原文、导读与配套资料。标有摘要或解读的资料为整理内容。")
 
 
 if __name__ == "__main__":

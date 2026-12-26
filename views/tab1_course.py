@@ -14,6 +14,7 @@ import streamlit as st
 
 from core import data, llm
 from views import tab4_review, workspace_ui
+from views.materials import render_materials
 
 # 无默认选择的占位选项（用户未主动选择前，提交会被拦截）
 PLACEHOLDER = "（请选择答案）"
@@ -23,16 +24,10 @@ def _render_question_evidence(q, index):
     """在课程测评解析中展示已核对的本地原文。"""
     citations = q.get("citations") or []
     if citations:
-        with st.expander(f"📎 查看课程原文依据（{len(citations)}）", key=f"course_evidence_{index}"):
-            for entry in citations:
-                st.markdown(
-                    f"**《{entry['course']}》 · {entry['section']} · "
-                    f"{entry['marker']} · `{entry['id']}`**"
-                )
-                st.write(entry["text"])
-                st.divider()
+        with st.expander(f"📎 查看课程资料出处（{len(citations)}）", key=f"course_evidence_{index}"):
+            workspace_ui.render_sources(citations)
     else:
-        st.warning(q.get("citation_status") or "当前课程原文中未找到可核对依据。")
+        st.warning(q.get("citation_status") or "没有可核对的课程资料出处。")
 
 
 def _render_keywords(keywords):
@@ -221,7 +216,7 @@ def render_course_quiz():
         return
     submitted = st.session_state.get("current_submitted", False)
 
-    st.markdown(f"**已生成 {len(quiz)} 道求职实战题**" + ("（已提交，可查看解析）" if submitted else ""))
+    st.markdown(f"**共 {len(quiz)} 道测评题**" + ("（已提交，可查看解析）" if submitted else ""))
     for i, q in enumerate(quiz):
         col_l, col_r = st.columns([3, 2])
         with col_l:
@@ -256,7 +251,7 @@ def render_course_quiz():
                     st.warning(f"**其他选项错在哪**：{analysis['wrong_reasons']}")
                 if analysis.get("interview_tips"):
                     st.info(analysis["interview_tips"])
-                elif q.get("explain"):
+                elif q.get("explain") and not analysis.get("correct_reason"):
                     st.markdown(f"**解析**：{q['explain']}")
                 _render_question_evidence(q, i)
         st.divider()
@@ -327,6 +322,7 @@ def render_course_detail(item, section=None, career_direction=None):
         st.caption(f"课程 ID：`{item['id']}`　·　当前章节：**{data.section_label(section)}**")
     else:
         st.caption(f"课程 ID：`{item['id']}`　·　整门课程")
+    render_materials(kb_name, item["id"], _open_graph_course)
     if not kb_name:
         st.warning("该课程暂未在「课程原文及导读」文件夹中找到对应 docx（`课程名_原文` / `课程名_导读`）。放入文件后刷新页面即可自动解析并绑定。")
         return
@@ -454,7 +450,7 @@ def render_course_detail(item, section=None, career_direction=None):
         if not api_key:
             st.caption("🔌 离线模式：将优先使用当前课程文字出题，不足时以通用内置题补齐。")
         else:
-            st.caption("🤖 AI 优先：调用失败或返回空题时会自动降级为课程文字题。")
+            st.caption("AI 出题会将原文、导读与相关课件、笔记、代码片段发送给所选模型。无有效引用时回退到课程文字题。")
         if st.button("🎯 生成本课程测评", key=f"btn_gen_course_quiz_{quiz_scope_key}"):
             with st.spinner("正在根据当前课程范围生成测评题..."):
                 quiz_list = data.generate_course_assessment(
@@ -470,9 +466,9 @@ def render_course_detail(item, section=None, career_direction=None):
                 kinds = {question.get("question_kind") for question in quiz_list}
                 labels = []
                 if "course_ai" in kinds:
-                    labels.append("AI 课程原文题")
+                    labels.append("AI 课程资料题")
                 if "course_text" in kinds:
-                    labels.append("离线课程文字题")
+                    labels.extend(dict.fromkeys(q["source"] for q in quiz_list if q.get("question_kind") == "course_text"))
                 if "general_offline" in kinds:
                     labels.append("通用内置题")
                 st.success(f"✅ 已生成本课程测评：{' + '.join(labels)}。")

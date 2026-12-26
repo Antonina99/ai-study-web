@@ -69,3 +69,14 @@ def render_section_heading(title, description=None):
         f'<div class="workspace-section-title"><h3>{escape(title)}</h3>{description_html}</div>',
         unsafe_allow_html=True,
     )
+
+def render_sources(entries):
+    """仅展示本地记录的出处与片段，代码和笔记不按 Markdown 渲染。"""
+    if entries and entries[0].get("retrieval"):
+        st.caption(entries[0]["retrieval"])
+    for entry in entries:
+        st.text(f"[{entry['id']}] 《{entry['course']}》 · {entry['section']} · {entry['marker']}")
+        if entry.get("quote") and entry["quote"] != entry["text"]:
+            st.text("本题依据　" + entry["quote"])
+        st.code(entry["text"], language="python" if entry["id"].startswith("code-") else None,
+                wrap_lines=True)

@@ -1,0 +1,50 @@
+[
+  {
+    "course_id": "1-1",
+    "query": "请看 numpy_model.py，训练时记录的 loss 是把每个误差的平方加起来，还是取平均值？",
+    "references": ["code-20-4-21"],
+    "expected": "代码用 np.square(y_pred - y).sum() 求平方误差之和，随后将结果追加到 loss_history。"
+  },
+  {
+    "course_id": "3-0",
+    "query": "课件里小镇上的 Sam 要竞选镇长，这个消息是怎么从杂货店传到其他人那里的？",
+    "references": ["pdf-11-1-8"],
+    "expected": "Sam 在杂货店告诉 Tom，随后 Tom 和 John 讨论 Sam 的胜选机会，竞选逐渐成为镇上的热门话题。"
+  },
+  {
+    "course_id": "3-4",
+    "query": "课堂笔记里提到的千问智能体演示界面可以按业务需求改吗？去哪找界面代码？",
+    "references": ["note-12-2-7"],
+    "expected": "界面来自 Qwen-Agent 自带的 GUI，可以修改。笔记提示在开源项目中查看对应的 Gradio 代码。"
+  },
+  {
+    "course_id": "3-6",
+    "query": "老师在原文里说，一个 Agent 独自做长任务，除了上下文太长还容易出哪些问题？",
+    "references": ["original-48"],
+    "expected": "老师举了上下文污染、状态发散、边界模糊、完成证据不足和上下游污染，尤其强调上下文污染。"
+  },
+  {
+    "course_id": "3-7",
+    "query": "根据导读，给循环运行的智能体布置任务时，除了想达成的目标，还要提前写清哪两件事？",
+    "references": ["guide-17"],
+    "expected": "写清可观察的验收条件和最终交付物的形式，例如如何判定任务完成以及交付报告还是代码。"
+  },
+  {
+    "course_id": "3-8",
+    "query": "课件里说的 Prompt Tuning 到底训练了什么？软提示是人能直接读懂的一串词吗？",
+    "references": ["pdf-23-1-7"],
+    "expected": "冻结预训练模型，训练添加在输入层的软提示向量。这些向量不能直接当作自然语言词来读。"
+  },
+  {
+    "course_id": "4-3",
+    "query": "钢材缺陷检测的标注转换脚本里，转成 YOLO 格式后如果有坐标超出 0 到 1 的范围，会把这条框写进文件吗？",
+    "references": ["code-21-4-41"],
+    "expected": "检查归一化的 x、y、宽和高，只要有一项超出闭区间 [0, 1]，就打印警告并跳过该框。"
+  },
+  {
+    "course_id": "4-8",
+    "query": "我一关控制台，本地的 Ollama 服务就停了。第 29 讲课堂笔记里老师建议怎么办？",
+    "references": ["note-29-2-31"],
+    "expected": "建议让 Ollama 在后台运行，该段笔记未给出具体命令。"
+  }
+]
