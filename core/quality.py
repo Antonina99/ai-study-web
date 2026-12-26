@@ -40,15 +40,24 @@ def _evidence_issue(q: dict, entries: list[dict]) -> str:
 
 
 def _option_key(value: str) -> str:
-    """排除仅空格、大小写、全半角和小数尾零有区别的选项。"""
+    """比较选项时统一全半角和等值读数，用精确分数避免小数换算误差。"""
+    from fractions import Fraction
+
     text = "".join(unicodedata.normalize("NFKC", value).casefold().split())
-    number = re.fullmatch(r"([+-]?)(\d+)(?:\.(\d+))?([a-z%毫秒分钟个条]*)", text)
+    if len(text) > 80:
+        return text
+    number = re.fullmatch(r"([+−-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+))([a-z%μ微毫秒分钟个条]*)", text)
     if not number:
         return text
-    fraction = (number[3] or "").rstrip("0")
-    integer = number[2].lstrip("0") or "0"
-    sign = "-" if number[1] == "-" and (integer != "0" or fraction) else ""
-    return sign + integer + ("." + fraction if fraction else "") + number[4]
+    amount = Fraction(number[1].replace("−", "-"))
+    unit = number[2]
+    micros = {"微秒": 1, "μs": 1, "us": 1, "毫秒": 1000, "ms": 1000,
+              "秒": 1000000, "秒钟": 1000000, "s": 1000000, "分钟": 60000000, "min": 60000000}
+    if unit in micros:
+        return f"{amount * micros[unit]}μs"
+    if unit == "%":
+        return str(amount / 100)
+    return f"{amount}{unit}"
 
 
 def _source_sentence(entry: dict, quote: str) -> str:
@@ -58,7 +67,7 @@ def _source_sentence(entry: dict, quote: str) -> str:
     if start < 0 or text.find(quote, start + 1) >= 0:
         return ""
     end = start + len(quote)
-    separators = "\n" if entry["id"].startswith("code-") else "\n。！？"
+    separators = "\n" if entry["id"].startswith("code-") and not entry.get("summary_only") else "\n。！？"
     left = max(text.rfind(c, 0, start) for c in separators) + 1
     if text[end - 1] not in separators:
         end = next((pos + 1 for pos in range(end, len(text)) if text[pos] in separators), len(text))
@@ -66,19 +75,66 @@ def _source_sentence(entry: dict, quote: str) -> str:
     if (not 8 <= len(sentence) <= 240 or sentence.startswith(("…", "Q：", "Q:"))
             or sentence.endswith(("…", "？", "?")) or re.search(r"____|~~~|```|敏感配置已省略", sentence)):
         return ""
+    if "quiz_sentences" in entry and sentence not in entry["quiz_sentences"]:
+        return ""
     return sentence
 
 
 def _masked_sentence(sentence: str, term: str) -> str:
     """仅掩去一个完整的术语或数值，禁止把 FastMCP 中的 MCP 单独挖空。"""
-    if len(term) > len(sentence) / 2 or sentence.casefold().count(term.casefold()) != 1:
+    if (not term or term not in sentence or len(term) > len(sentence) / 2
+            or sentence.casefold().count(term.casefold()) != 1):
         return ""
-    left = r"(?<![a-zA-Z0-9_])" if term[0].isascii() and term[0].isalnum() else ""
-    right = r"(?![a-zA-Z0-9_])" if term[-1].isascii() and term[-1].isalnum() else ""
-    if re.fullmatch(r"\d+(?:\.\d+)?", term):
-        left += r"(?<!\d\.)(?<![-−])"
-        right += r"(?!\.\d)"
-    return re.sub(left + re.escape(term) + right, "____", sentence, count=1) if term in sentence else ""
+    before, _, after = sentence.partition(term)
+    if (re.search(r"[a-zA-Z0-9_]{2}$", before[-1:] + term[0])
+            or re.match(r"[a-zA-Z0-9_]{2}", term[-1] + after[:1])):
+        return ""
+    # 带单位的数字也必须保留原有符号和完整小数，例如不能从 -20.5°C 挖出 20.5°C。
+    boundaries = (len(before), len(before) + len(term))
+    for number in re.finditer(r"(?:[-−＋+－]\s*)?(?:\d+(?:[.．]\d+)?|[.．]\d+)", sentence):
+        if any(number.start() < edge < number.end() for edge in boundaries):
+            return ""
+    return before + "____" + after
+
+
+def _alias_conflict(sentence: str, term: str, choices: list[str]) -> bool:
+    """检查原句明示的括号别名，防止把同一术语的原名和简称同时列为选项。"""
+    text = "".join(unicodedata.normalize("NFKC", sentence).casefold().split())
+    target = _option_key(term)
+    others = {_option_key(choice) for choice in choices} - {target}
+    for pair in re.finditer(r"\(([^()]{1,100})\)", text):
+        prefix = text[:pair.start()]
+        aliases = {re.sub(r"^(?:即|简称|又称|缩写为)", "", word)
+                   for word in re.split(r"[,、/]", pair[1])}
+        if ((prefix.endswith(target) and aliases & others)
+                or (target in aliases and prefix.endswith(tuple(others)))):
+            return True
+    return False
+
+
+def _ambiguous_stem(stem: str, term: str, choices: list[str]) -> bool:
+    """即使只有一个选项逐字匹配，开放列举、归类和否定推断仍可能有多解。"""
+    # 会话里的“最新输入”和“用户输入的最后一句”可能指向同一个事件。
+    for event in ("输入", "消息", "请求", "发言"):
+        if event in term and re.search(r"最新|最后|末次", term) and any(
+                c != term and event in c and re.search(r"最新|最后|末次", c) for c in choices):
+            return True
+    if re.search(r"(?:不能|不可|不足以|无法|不应)[^。；]{0,30}"
+                 r"(?:推断|断言|认定|得出|说明|证明|判断)[^。；]*____", stem):
+        return True
+    if re.search(r"(?:还包括|还包含|还具有|也包含|例如|比如|包括但不限于)\s*____[。！.]?$", stem):
+        return True
+    if re.search(r"(?:把|将)\s*____\s*(?:当作|归入|归为|视作|视为|看作)", stem):
+        return True
+    if any("____" in clause and "、" in clause and re.search(r"(?:确认|核查|检查|验证|核对)", clause)
+           for clause in re.split(r"[。；]", stem)):
+        return True
+    if re.search(r"(?:一个|一种)(?:模型|算法|组件|结构|工具|方法|系统)[，,]?"
+                 r"(?:叫做|叫作|名为|称作)\s*____[。！.]?$", stem):
+        return True
+    # 可选做法不能仅凭同一类名区分两个不同维度的修饰语。
+    return bool(re.search(r"(?:可让|可以让|可以使用|可用|可以用|可选用)\s*____", stem)
+                and len(term) > 2 and any(c != term and c.endswith(term[-2:]) for c in choices))
 
 
 def _verified_cloze(q: dict, entries: list[dict]) -> tuple[list[dict], str, str]:
@@ -90,6 +146,11 @@ def _verified_cloze(q: dict, entries: list[dict]) -> tuple[list[dict], str, str]
         return [], "", "选项重复或包含不可用内容"
     known = {e["id"]: e for e in entries}
     term = options[answer]
+    # 复合协议名称可能同时包含正确选项，例如 SSE 与 HTTP+SSE。
+    if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]+", term) and any(
+            i != answer and term.casefold() in re.split(r"\s*[+/]\s*", v.casefold())
+            for i, v in enumerate(options)):
+        return [], "", "干扰项的组合名称包含答案"
     sources = []
     for key in q["citation_ids"]:
         quote = q["evidence_quotes"][key]
@@ -97,11 +158,18 @@ def _verified_cloze(q: dict, entries: list[dict]) -> tuple[list[dict], str, str]
         stem = _masked_sentence(sentence, term)
         if term not in quote or "____" not in stem:
             return [], "", "无法在所引资料中唯一定位完整答案和上下文"
+        if not key.startswith("code-") or known[key].get("summary_only"):
+            if _alias_conflict(sentence, term, options):
+                return [], "", "干扰项与资料中标注的术语别名重合"
+            if _ambiguous_stem(stem, term, options):
+                return [], "", "语境不足以排除其他合理选项"
         for i, choice in enumerate(options):
             restored = stem.replace("____", choice)
             if i != answer and any(evidence.supports_quote(e, restored) for e in entries):
                 return [], "", "存在能还原另一条资料原句的干扰项"
-        sources.append({**known[key], "quote": sentence})
+        source = {**known[key], "quote": sentence}
+        source.pop("quiz_sentences", None)
+        sources.append(source)
     return sources, _masked_sentence(sources[0]["quote"], term), ""
 
 
@@ -123,13 +191,13 @@ def verified_quiz(q: dict, entries: list[dict]) -> tuple[dict | None, str]:
         prompt = f"核对{label}中的案例或原理，哪一项完整保留了资料中的表述？"
         options = [stem.replace("____", v) for v in options]
     else:
-        prompt = f"根据{label}，补全下列内容中的空白处。\n\n```text\n{stem}\n```"
+        prompt = f"根据{label}，哪一项能逐字还原下列内容？\n\n```text\n{stem}\n```"
     reason = f"{label}中可核对的完整内容为\n\n```text\n{quote}\n```"
     analysis = {"correct_reason": reason, "wrong_reasons": "其余三项替换了这一处的内容，均无法还原该条记录。",
                 "interview_tips": "面试时可以说明这段代码的输入、处理过程和输出。" if label == "示例代码"
                 else "面试时可以结合材料中的场景，说明这一结论的适用条件。"}
     return {"q": prompt, "options": options, "answer": answer, "analysis": analysis, "explain": reason,
-            "citations": sources, "citation_status": f"已核对{label}及答案唯一性",
+            "citations": sources, "citation_status": f"已核对{label}，仅一项可还原原句",
             "question_kind": "course_ai", "verified_completion": True, "tested_term": q["options"][answer]}, ""
 
 
@@ -139,6 +207,18 @@ def quiz_signature(question: dict) -> tuple[str, str]:
     quote = citations[0].get("quote") or question["q"]
     term = question.get("tested_term") or question["options"][question["answer"]]
     return _option_key(quote), _option_key(term)
+
+
+def repeat_issue(question: dict, kept: list[dict]) -> str:
+    """同一句换空会泄露彼此的答案，同一术语换句也只保留一题。"""
+    quote, term = quiz_signature(question)
+    for other in kept:
+        previous, target = quiz_signature(other)
+        if previous == quote:
+            return "同一原句重复出题"
+        if target == term:
+            return "重复考点"
+    return ""
 
 
 def quiz_issue(q: dict, entries: list[dict]) -> str:
@@ -163,7 +243,8 @@ def abstention(answer: str) -> bool:
                 and (answer.rstrip("。") == first or answer.rstrip("。").endswith("本轮资料未提供该信息")))
 
 
-def guided_practice(course: dict, title: str, section: dict | None, count: int):
+def guided_practice(course: dict, title: str, section: dict | None, count: int,
+                    existing: list[dict] | None = None):
     """从本课导读抽取可逐字复核的术语填空，供缺题时使用。"""
     if count <= 0:
         return
@@ -176,7 +257,10 @@ def guided_practice(course: dict, title: str, section: dict | None, count: int):
             pool.setdefault(term.casefold(), term)
     if len(pool) < 3:
         return
-    used, used_sentences, used_stems = set(), set(), set()
+    signatures = [quiz_signature(q) for q in existing or []]
+    used = {term for _, term in signatures}
+    used_sentences = {quote for quote, _ in signatures}
+    used_stems = set()
     # 关键词可能只列英文名称。限定中文复合词的两部分，避免截取“选择模型”之类的动宾短语。
     compound = re.compile(
         r"(?:^|[^\u4e00-\u9fff]|[的和与或等给将为用按把在])"
@@ -191,10 +275,10 @@ def guided_practice(course: dict, title: str, section: dict | None, count: int):
         for sentence in re.split(r"(?<=[。！？])", entry["text"]):
             sentence = sentence.strip()
             folded = sentence.casefold()
-            if not 18 <= len(sentence) <= 230 or folded in used_sentences or "____" in sentence:
+            if not 18 <= len(sentence) <= 230 or _option_key(sentence) in used_sentences or "____" in sentence:
                 continue
             for term in sorted(terms, key=len, reverse=True) + compound.findall(sentence):
-                if (term not in sentence or term.casefold() in used or len(term) > len(sentence) / 2
+                if (term not in sentence or _option_key(term) in used or len(term) > len(sentence) / 2
                         or term in {"使用", "处理", "区别", "如何"}):
                     continue
                 # 不将 MCP 从 FastMCP 中挖掉。相同术语多次出现时必须同时遮盖。
@@ -208,8 +292,8 @@ def guided_practice(course: dict, title: str, section: dict | None, count: int):
                 if len(options) < 3:
                     continue
                 options.sort(key=lambda v: (v.isascii() != term.isascii(), abs(len(v) - len(term))))
-                used.add(term.casefold())
-                used_sentences.add(folded)
+                used.add(_option_key(term))
+                used_sentences.add(_option_key(sentence))
                 used_stems.add(stem.casefold())
                 yield {"q": "按本课导读原句，空白处应填哪个词？\n\n" + stem,
                        "options": [term, *options[:3]], "answer": 0, "explain": sentence,

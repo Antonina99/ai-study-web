@@ -134,7 +134,7 @@ def render_quiz():
                 st.radio(
                     "你的答案",
                     options=opts,
-                    format_func=lambda x: f"{labels[opts.index(x)]}. {_clean_option_text(x)}",
+                    format_func=lambda x: f"{labels[opts.index(x)]}. {x if q.get('verified_completion') else _clean_option_text(x)}",
                     index=None,
                     key=f"ans_{i}",
                     disabled=submitted,

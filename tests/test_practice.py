@@ -32,7 +32,28 @@ class PracticeTests(unittest.TestCase):
                         shuffled = data.shuffle_question(q)
                     self.assertEqual(shuffled["options"][shuffled["answer"]], correct)
                     self.assertEqual(shuffled["analysis"], q["analysis"])
-        self.assertGreaterEqual(len(stems), 12)
+        self.assertGreaterEqual(len(stems), 19)
+
+    def test_section_supplements_use_distinct_guide_sentences(self):
+        """实测中缺题的六个章节，各自保留已有题后能用其他原句补齐三题。"""
+        titles = {item["id"]: item.get("kb_name") for item in data.COURSE_INDEX}
+        # 按复核导读的句号分隔，句序从 1 开始。模拟已有依据，不读取模型答卷。
+        for cid, number, used, expected in [
+                ("1-2", 4, [1], [3]), ("3-8", 14, [3], [2]),
+                ("1-3", 14, [3], [1, 2]), ("3-0", 4, [1, 3], [2]),
+                ("3-4", 10, [1, 2], [3]), ("3-7", 8, [2, 3], [1])]:
+            with self.subTest(course=cid, section=number):
+                title = titles[cid]
+                section = data.course_sections(data.KB["courses"][title])[number - 1]
+                sentences = [s + "。" for s in section["body"].split("。") if s]
+                kept = [{"tested_term": f"已选考点{i}", "citations": [{"quote": sentences[i - 1]}]}
+                        for i in used]
+                questions = data.supplement_questions(kept, title, section, 3)
+                self.assertEqual(len(questions), 3)
+                quotes = [q["citations"][0]["quote"] for q in questions]
+                self.assertEqual(len(set(quotes)), 3)
+                practical = [q["citations"][0]["quote"] for q in questions if q.get("source") == "本地实战题"]
+                self.assertCountEqual(practical, [sentences[i - 1] for i in expected])
 
     def test_missing_or_changed_source_and_wrong_scope(self):
         """题目失去本节依据或复核标记后，不能再按原出处展示。"""

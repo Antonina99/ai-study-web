@@ -124,12 +124,13 @@ class QualityTests(unittest.TestCase):
             self.assertIsNone(changed["accuracy"])
 
     def test_mixed_live_and_local_quiz_stays_in_scope(self):
-        section = {"title": "函数调用", "ts": "00:00", "body": ENTRY["text"]}
+        section = {"title": "函数调用", "ts": "00:00",
+                   "body": ENTRY["text"] + "函数调用需要事先声明可用的函数名称和参数含义。"}
         course = {"summary": {"keywords": ["函数调用", "模型", "RAG", "工具链", "缓存", "向量库"],
                               "sections": [section]}}
         item = {"kb_name": "示例", "name": "示例", "section_title": section["title"]}
         entry, = evidence.guides(course, "示例", section)
-        q = {**QUESTION, "citation_ids": ["guide-1"], "evidence_quotes": {"guide-1": entry["text"]}}
+        q = {**QUESTION, "citation_ids": ["guide-1"], "evidence_quotes": {"guide-1": ENTRY["text"]}}
         with patch.object(data, "KB", {"courses": {"示例": course}}), \
                 patch.object(data, "learning_evidence", return_value=[entry]), \
                 patch.object(llm, "call_llm", return_value=json.dumps([q])) as chat:
@@ -139,3 +140,4 @@ class QualityTests(unittest.TestCase):
         for qs in (course_qs, tab_qs):
             self.assertEqual([i["question_kind"] for i in qs], ["course_ai", "course_text"])
             self.assertTrue(all(i["citations"][0]["id"] == "guide-1" for i in qs))
+            self.assertEqual(len({i["citations"][0]["quote"] for i in qs}), 2)

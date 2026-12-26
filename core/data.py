@@ -17,7 +17,7 @@ import re
 
 import streamlit as st
 
-from core import kb, llm, practice, quality, retrieval, evidence as sources
+from core import kb, llm, practice, quality, quiz_sources, retrieval, evidence as sources
 from core.terminology import TERMINOLOGY_VERSION, terminology_prompt
 
 COURSE_CLEAN_CHUNK_CHARS = 24000
@@ -991,6 +991,39 @@ def check_retrieval() -> dict:
     return dict(ok=ok, results=results, method=" / ".join(sorted(methods)))
 
 
+def check_quiz_validation() -> dict:
+    """离线核对分节选材、答案及出处，使用当前知识库中的真实导读。"""
+    item = next((i for i in COURSE_INDEX if i["id"] == "1-2"), {})
+    title = item.get("kb_name")
+    course = KB["courses"].get(title) or {}
+    sections = course_sections(course) if course else []
+    if len(sections) < 4:
+        return {"ok": False, "results": ["找不到离线入库章节"]}
+    section = sections[3]
+    entries = quiz_sources.select(list(sources.guides(course, title, section)), section)
+    entry = next((e for e in entries if e["id"] == "guide-4"), {})
+    sentence = next((s for s in entry.get("quiz_sentences", []) if "Embedding" in s), "")
+    if not sentence:
+        return {"ok": False, "results": ["找不到示例依据 [guide-4]"]}
+    sample = dict(source_id=entry["id"], quote=sentence, answer_text="Embedding",
+                  distractors=["Rerank", "OCR", "ASR"])
+
+    def validate(**changes):
+        """对同一条真实引文应用不同选项或来源，返回验收结果。"""
+        parsed = llm.parse_question_json(json.dumps({**sample, **changes}))
+        return quality.verified_quiz(parsed[0], entries)[0] if parsed else None
+
+    valid = validate()
+    checks = {
+        "答案可还原导读原句 [guide-4]": bool(valid and valid["citations"][0]["quote"] == sentence),
+        "拦截错误出处": validate(source_id="guide-5") is None,
+        "拦截等值选项": validate(distractors=["1 秒", "1000 ms", "2 秒"]) is None,
+        "拦截同句换空": bool(valid and quality.repeat_issue({**valid, "tested_term": "向量数据库"}, [valid])),
+    }
+    return {"ok": all(checks.values()),
+            "results": [("通过 · " if passed else "失败 · ") + label for label, passed in checks.items()]}
+
+
 def evidence_text(evidence):
     """把已验证引用格式化为 Prompt 上下文。"""
     return "\n\n".join(
@@ -1046,8 +1079,12 @@ def generate_practical_quiz(clean_text, career_direction, api_key, model, num_q=
     """
     if not api_key or not clean_text or not evidence or num_q < 1:
         return []
-    clean_text = cleaned_course_context({"cleaned_text": clean_text}, max_chars=1200)
-    clean_text += "\n\n【可引用资料】\n" + evidence_text(evidence)
+    # 分节时不把已过滤的口语转写经由课程上下文再次送入提示。
+    if any("quiz_sentences" in entry for entry in evidence):
+        clean_text = ""
+    else:
+        clean_text = cleaned_course_context({"cleaned_text": clean_text}, max_chars=1200)
+    clean_text += "\n\n【可引用资料】\n" + quiz_sources.prompt_text(evidence)
     career_name, focus = career_prompt_params(career_direction)
     system = (llm.PRACTICAL_QUIZ_SYSTEM_PROMPT
               .replace("{career_name}", career_name)
@@ -1063,14 +1100,13 @@ def generate_practical_quiz(clean_text, career_direction, api_key, model, num_q=
         questions = llm.parse_question_json(text)
         if not questions:
             return []
-        out, seen = [], set()
+        out = []
         for candidate in questions:
             if len(out) >= num_q:
                 break
             q, issue = quality.verified_quiz(candidate, evidence)
-            if issue or quality.quiz_signature(q) in seen:
+            if issue or quality.repeat_issue(q, out):
                 continue
-            seen.add(quality.quiz_signature(q))
             q["source"] = f"{label} · AI 资料题" if label else "AI 资料题"
             out.append(shuffle_question(q))
         return out
@@ -1083,10 +1119,11 @@ def generate_practical_quiz_api(clean_text, career_direction, num_q=3, item=None
     """页面直接调用的实战出题入口：自动读取会话中的 API Key / 模型。"""
     api_key = api_key or st.session_state.get("api_key", "").strip()
     model = model or st.session_state.get("llm_model", llm.DEFAULT_MODEL)
-    evidence = learning_evidence(item, section=section) if item else None
+    evidence = quiz_sources.select(learning_evidence(item, section=section), section) if item else None
+    topic = section if isinstance(section, str) else (section or {}).get("title")
     return generate_practical_quiz(
         clean_text, career_direction, api_key, model,
-        num_q=num_q, label="求职实战测评", evidence=evidence,
+        num_q=num_q, label="求职实战测评" + (f" · {topic}" if topic else ""), evidence=evidence,
     )
 
 
@@ -1095,15 +1132,15 @@ def supplement_questions(questions, title, section, num_q):
     if len(questions) >= num_q:
         return questions[:num_q]
     course = KB["courses"].get(title) or {}
-    seen = {quality.quiz_signature(q) for q in questions}
-    pool = practice.questions(course, title, section)
-    pool.extend(quality.guided_practice(course, title, section, num_q))
-    local = [q for q in pool
-             if quality.quiz_signature(q) not in seen]
-    # 优先补充其他知识点，只有候选不足时才从同一句中抽取另一个术语。
-    quotes = {signature[0] for signature in seen}
-    local.sort(key=lambda q: quality.quiz_signature(q)[0] in quotes)
-    return questions + [shuffle_question(q) for q in local[:num_q - len(questions)]]
+    results = list(questions)
+    for q in practice.questions(course, title, section):
+        if not quality.repeat_issue(q, results):
+            results.append(shuffle_question(q))
+        if len(results) >= num_q:
+            return results
+    for q in quality.guided_practice(course, title, section, num_q - len(results), existing=results):
+        results.append(shuffle_question(q))
+    return results
 
 
 def unit_section(unit):
@@ -1141,7 +1178,7 @@ def ai_gen_questions(units, num_q, api_key, model, career_direction):
             scope_desc += " / " + unit["section_title"]
         label = f"自测 · {scope_desc}" if scope_desc else "自测"
         try:
-            evidence = learning_evidence(unit, section=section)
+            evidence = quiz_sources.select(learning_evidence(unit, section=section), section)
             qs = generate_practical_quiz(
                 ctx, career_direction, api_key, model, num_q=num_q,
                 label=label, evidence=evidence,
@@ -1287,9 +1324,10 @@ def generate_course_assessment(item, section, clean_text, career_direction,
                 else "本题依据课程导读生成，没有对应的原文片段引用"
             )
 
-    if len(questions) < num_q:
+    # 同范围已有可用题时宁可少出，不让通用题混入章节成绩。
+    if not questions and num_q > 0:
         job = CAREER_DIRECTIONS.get(career_direction, {})
-        fallback = fallback_questions(job.get("fallback_job", "agent_developer"), num_q - len(questions))
+        fallback = fallback_questions(job.get("fallback_job", "agent_developer"), num_q)
         for question in fallback:
             question["question_kind"] = "general_offline"
             question["source"] = "通用内置题"

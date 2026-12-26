@@ -217,6 +217,8 @@ def render_course_quiz():
     submitted = st.session_state.get("current_submitted", False)
 
     st.markdown(f"**共 {len(quiz)} 道测评题**" + ("（已提交，可查看解析）" if submitted else ""))
+    if len(quiz) < 3:
+        st.caption("当前范围可核对的题目不足 3 道，仅展示有依据的题目。")
     for i, q in enumerate(quiz):
         col_l, col_r = st.columns([3, 2])
         with col_l:

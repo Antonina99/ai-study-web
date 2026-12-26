@@ -86,12 +86,12 @@ def answer_checks(case, answer, entries):
                 if case["unanswerable"] else None)
 
 
-def quiz_checks(reply, entries, kept_questions=None):
+def quiz_checks(reply, entries, kept_questions=None, limit=None):
     """按原数组下标保留格式错误和被拦截的题，避免坏题消失后误套评分。"""
     raw = llm._json_scan(reply)
     items = raw if isinstance(raw, list) else [raw] if isinstance(raw, dict) else []
     known = {entry["id"]: entry for entry in entries}
-    accepted = set()
+    accepted = []
     rows = []
     for obj in items:
         parsed = llm.parse_question_json(json.dumps(obj)) if isinstance(obj, dict) else None
@@ -104,12 +104,12 @@ def quiz_checks(reply, entries, kept_questions=None):
         match = bool(ids) and set(quotes) == ids and all(
             key in known and evidence.supports_quote(known[key], value) for key, value in quotes.items())
         verified, issue = quality.verified_quiz(q, entries)
-        if not issue and quality.quiz_signature(verified) in accepted:
-            issue = "重复考点"
-        if not issue and len(accepted) >= PER_SECTION:
+        if not issue:
+            issue = quality.repeat_issue(verified, accepted)
+        if not issue and len(accepted) >= (PER_SECTION if limit is None else limit):
             issue = "超出本组题量"
         if not issue:
-            accepted.add(quality.quiz_signature(verified))
+            accepted.append(verified)
             if kept_questions is not None:
                 kept_questions.append(verified)
         rows.append(dict(valid=True, unknown_ids=sorted(ids - known.keys()),

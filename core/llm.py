@@ -86,8 +86,9 @@ def _json_scan(text):
     if text.startswith("```"):
         text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
         text = re.sub(r"\s*```$", "", text)
-    for start, end in ((text.find("{"), text.rfind("}")),
-                       (text.find("["), text.rfind("]"))):
+    # 先取外层容器，保留数组中无效项的位置，避免只解析到其中一题。
+    for start, end in sorted(((text.find("{"), text.rfind("}")),
+                              (text.find("["), text.rfind("]")))):
         if start >= 0 and end > start:
             try:
                 return json.loads(text[start:end + 1])
@@ -109,8 +110,8 @@ def _answer_index(value) -> int | None:
     return None
 
 
-def _quiz_options(options) -> list[str] | None:
-    """校验四选一格式，按界面实际显示的选项去重，洗牌前移除旧编号。"""
+def _quiz_options(options, *, strip_labels: bool = True) -> list[str] | None:
+    """只对旧版整题去除选项编号，抽取式术语中的 A.join 等标识符须保持原样。"""
     if not isinstance(options, list) or len(options) != 4:
         return None
     if not all(isinstance(option, str) for option in options):
@@ -119,7 +120,7 @@ def _quiz_options(options) -> list[str] | None:
     for letter, option in zip("ABCD", options):
         text = option.strip()
         prefix = re.match(r"^([A-Da-d])[.．、,，\s)）:：]\s*", text)
-        if prefix:
+        if strip_labels and prefix:
             if prefix[1].upper() != letter:
                 return None
             text = text[prefix.end():]
@@ -174,12 +175,13 @@ def parse_question_json(text: str) -> list[dict] | None:
     for item in data:
         if not isinstance(item, dict):
             continue
-        if "answer_text" in item or "source_id" in item:
+        extractive = "answer_text" in item or "source_id" in item
+        if extractive:
             item = _extractive_item(item)
             if item is None:
                 continue
         q = item.get("q") or item.get("question")
-        options = _quiz_options(item.get("options") or item.get("choices"))
+        options = _quiz_options(item.get("options") or item.get("choices"), strip_labels=not extractive)
         if not isinstance(q, str) or not q.strip() or not options:
             continue
         answers = {_answer_index(item[k]) for k in ("answer", "answer_index") if k in item}
@@ -326,13 +328,15 @@ original 为课程转写，guide 为导读或复核导读，pdf 为配套课件�
 """
 
 PRACTICAL_QUIZ_SYSTEM_PROMPT = SOURCE_RULES + """为【{career_name}】岗位从本节资料中选出 {num_q} 个可以直接核对的不同考点。岗位背景为 {focus_keywords}。
-优先选实战中的输入与输出、数据路由、参数含义、实现细节和易混淆的技术区别。只用【可引用资料】里的内容。明确标为来源摘要的条目只能用于核对摘要。课程整理内容仅辅助选题。
+围绕【范围】的具体章节选题，优先考核复核导读中的技术区别、参数含义、输入输出和操作条件。配套资料必须直接说明本节主题，不用只与同一课程有关的背景。只用【可引用资料】。来源摘要只可用于核对摘要。
+先检查事实。导读与转写冲突时只信复核导读；不考未经校验的音译、口头比喻、反问、孤立例数、错误观点或缺少前提的结论。不要从否定句、并列清单或开放建议中挑一个还有别的合理填法的词。
 每个考点只返回以下五个字段，整个响应为 JSON 数组。
 [{"source_id":"实际来源编号","quote":"从该编号的正文逐字复制的一条完整陈述或代码行","answer_text":"该句中的一个完整术语、操作、数值或代码标识符","distractors":["同类干扰项一","同类干扰项二","同类干扰项三"],"task":"complete"}]
-- source_id 只用方括号中第一个竖线之前的编号。quote 取约 12–140 字的独立完整句，保留否定、单位、适用条件和标点。排除标题、纯疑问句、残句、未经确认的误识别和疑似敏感内容。
-- answer_text 必须是 quote 中连续出现一次、可独立理解的原词。三个干扰项须类型一致，替换原词后都与该处事实冲突。拒绝同义词、等价写法、上下位重叠、另一种同样成立的说法。
+- source_id 只用方括号中第一个竖线之前的编号。quote 从该编号下逐字复制单独一整句，保留全部空格、标点、限定条件和单位。每题只能选一句，不拼接相邻句，不摘半句。排除标题、残句和敏感内容。
+- 先定位能唯一确定答案的线索，再选 answer_text。优先选一个完整的专业术语或实现细节，在本句内必须恰好出现一次。不要选代词、泛称、否定词或句子的大半。
+- 逐个代入干扰项，确认同类型且均与该句定义、机制或条件明确矛盾。即使写法不同也要排除近义、别名、等值读数、组合名包含答案、上下位重叠以及实际也可成立的描述。一个干扰项能说通就换掉它，无法排除多解则放弃该题。
 - 代码、参数和表格读数选 complete，平台会遮住目标词让学生补全。简明的原理对比或应用案例可选 verify，平台会将原句与三条只替换了目标词的陈述并列供选择。
-- 选择不同句子和考点，不输出题号、选项字母、答案序号、独立题干或推测性解析。不要自由推断方案优劣、性能数值或故障原因。无法找到可靠证据时少出题或返回 []。"""
+- 整组不得复用同一句或同一答案。不要互相泄露答案。不输出其他字段或推理过程。找不到足够可靠的考点时少出题或返回 []。"""
 
 EXPLAIN_SYSTEM_PROMPT = SOURCE_RULES + """解释错题中正确项与干扰项的区别，延伸面试追问。区分课程依据与模型补充知识，在结论后用 [完整标识] 引用本题资料。"""
 

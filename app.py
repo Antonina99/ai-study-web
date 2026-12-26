@@ -148,6 +148,15 @@ def render_sidebar():
                     st.caption(report["method"])
                 for row in report["results"]:
                     st.text(row)
+            st.caption("用离线入库章节的导读检查出题规则，不调用生成模型。")
+            if st.button("运行出题自检", key="check_quiz_validation"):
+                report = data.check_quiz_validation()
+                if report["ok"]:
+                    st.success("出题自检通过")
+                else:
+                    st.warning("出题规则或示例出处需要检查")
+                for row in report["results"]:
+                    st.text(row)
         if data.newly_added:
             with st.expander("本次载入的课程资料"):
                 for name in data.newly_added:
