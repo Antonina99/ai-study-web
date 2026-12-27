@@ -540,5 +540,8 @@ def render_tab1(selected_job):
             st.session_state.current_section = current_section
 
     with col_detail:
+        if selected_job == "ai_pm_architect":
+            from views import pm_path
+            pm_path.render(current_course, _open_graph_course)
         with st.container(border=True, key="course_detail"):
             render_course_detail(st.session_state.current_course, st.session_state.current_section, selected_job)
